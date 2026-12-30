@@ -1,16 +1,18 @@
 # -*- coding: utf-8 -*-
 """공용 위젯·헬퍼"""
 import os
+from functools import lru_cache
 
 from PySide6.QtCore import Qt, QSize, QRect, QRectF, QPoint, QPointF, Signal
-from PySide6.QtGui import QPixmap, QImage, QIcon, QPainter, QPen, QColor
+from PySide6.QtGui import QPixmap, QImage, QIcon, QPainter, QPen, QColor, QFont, QFontDatabase
 from PySide6.QtWidgets import (
     QApplication, QListWidget, QListWidgetItem, QAbstractItemView, QLabel, QListView,
     QHBoxLayout, QVBoxLayout, QFormLayout, QLineEdit, QPushButton, QFileDialog, QFrame, QWidget,
     QStyledItemDelegate, QStyleOptionViewItem, QSizePolicy,
 )
 
-from app.core.utils import collect_files, human
+from app.core import overlay as ov
+from app.core.utils import collect_files, human, korean_font
 from app.core.image_ops import open_image
 from app.ui import theme
 from app.ui.theme import bind_icon
@@ -347,10 +349,42 @@ class SourcePageList(QListWidget):
         return Qt.CopyAction
 
 
+@lru_cache(maxsize=1)
+def _pdf_font():
+    """PDF 에 들어갈 글꼴과 같은 화면 글꼴 (100px 로 그려서 배율 조정 → 배율과 무관하게 같은 폭)"""
+    ff = korean_font()
+    fams = QFontDatabase.applicationFontFamilies(QFontDatabase.addApplicationFont(ff)) if ff else []
+    f = QFont(fams[0] if fams else "Arial")
+    f.setPixelSize(100)
+    f.setKerning(False)
+    f.setHintingPreference(QFont.PreferNoHinting)
+    return f
+
+
+def paint_text(p, o, r):
+    """추가한 텍스트: PDF 에 써질 모양 그대로. 사각형 높이에 맞춰 글자 크기가 정해진다"""
+    lines = ov.text_lines(o['text'])
+    asc, lh = ov.text_metrics()
+    k = r.height() / (len(lines) * lh * 100)
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.TextAntialiasing)
+    p.translate(r.topLeft())
+    p.scale(k, k)
+    p.setFont(_pdf_font())
+    p.setPen(QColor.fromRgbF(*o['color']))
+    for i, ln in enumerate(lines):
+        p.drawText(QPointF(0, (asc + i * lh) * 100), ln)
+    p.restore()
+
+
 def paint_shape(p, o, r, scale=1.0):
     """주석 도형 그리기 (화면·썸네일 공용). o: {'kind','color'(0~1 tuple),'flip','width'}"""
     from PySide6.QtGui import QPolygonF
     import math
+    if o['kind'] == 'text':
+        paint_text(p, o, r)
+        return
     col = QColor.fromRgbF(*o['color'])
     k = o['kind']
     w = max(1.0, o.get('width', 2.0) * scale)
@@ -481,7 +515,7 @@ class PageView(QLabel):
         ay = r0.bottom() if 't' in kind else r0.top()
         w = max(8.0, abs(pos.x() - ax))
         h = max(8.0, abs(pos.y() - ay))
-        if not free and o.get('aspect'):
+        if o.get('aspect') and (not free or o.get('kind') == 'text'):   # 글자는 찌그러뜨리지 않음
             a = o['aspect']
             if w / h > a:
                 w = h * a
@@ -533,6 +567,8 @@ class PageView(QLabel):
         kind, _oid = self._object_hit(pos)
         o = self._obj(_oid)
         tip = (o.get('text') or "") if o and o.get('kind') == 'note' else ""
+        if o and o.get('kind') == 'text':
+            tip = "끌어서 이동 · 두 번 클릭하면 내용 수정"
         if self.toolTip() != tip:
             self.setToolTip(tip)
         cur = {None: Qt.ArrowCursor, 'move': Qt.SizeAllCursor, 'tl': Qt.SizeFDiagCursor,

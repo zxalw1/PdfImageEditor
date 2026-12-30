@@ -7,20 +7,46 @@
 import copy
 import io
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from PIL import Image
 
-from .utils import fitz
+from .utils import fitz, font_key, korean_font
 from .image_ops import open_image
 
 IMAGE_KINDS = {"image": "이미지", "signature": "서명", "stamp": "도장"}
 SHAPE_KINDS = {"highlight": "형광펜", "underline": "밑줄", "rect": "사각형", "arrow": "화살표", "note": "메모"}
-KINDS = {**IMAGE_KINDS, **SHAPE_KINDS}
+KINDS = {**IMAGE_KINDS, **SHAPE_KINDS, "text": "텍스트"}
 DEFAULT_COLORS = {"highlight": (1.0, 0.9, 0.0), "underline": (0.86, 0.15, 0.15), "rect": (0.86, 0.15, 0.15),
                   "arrow": (0.86, 0.15, 0.15), "note": (1.0, 0.8, 0.1)}
 MAX_PX = 2400          # 삽입 이미지 최대 변(px) — 용량 관리
 MIN_SIDE = 6.0         # 최소 크기(pt)
 NOTE_SIZE = 20.0       # 메모 아이콘 크기(pt)
+FONT_MIN, FONT_MAX = 4.0, 200.0    # 추가한 텍스트의 글자 크기(pt)
+
+
+# ── 추가한 텍스트의 글자 배치 (화면·PDF 가 같은 값을 쓴다) ──
+@lru_cache(maxsize=1)
+def _text_font():
+    ff = korean_font()
+    return fitz.Font(fontfile=ff) if ff else fitz.Font("helv")
+
+
+def text_lines(text):
+    return text.replace("\r\n", "\n").replace("\t", "    ").split("\n")
+
+
+def text_metrics():
+    """글자 크기 1 기준 (첫 줄 위쪽→기준선, 줄 간격)"""
+    f = _text_font()
+    return f.ascender, f.ascender - f.descender
+
+
+def text_size(text, size):
+    """텍스트가 차지하는 (폭, 높이) pt"""
+    lines = text_lines(text)
+    w = max(_text_font().text_length(ln, size) for ln in lines)
+    return max(w, size * 0.3), len(lines) * text_metrics()[1] * size
 
 
 @dataclass
@@ -36,6 +62,7 @@ class PlacedObject:
     text: str = ""              # 메모 내용
     flip: tuple = (False, False)  # 화살표: 시작점이 오른쪽/아래쪽인지
     width: float = 2.0          # 선 굵기(pt)
+    size: float = 12.0          # 글자 크기(pt, 텍스트만)
 
     @property
     def is_image(self):
@@ -44,6 +71,9 @@ class PlacedObject:
     @property
     def aspect(self):
         """비율 고정이면 가로/세로, 자유 크기면 None"""
+        if self.kind == "text":
+            r = self.frect()
+            return r.width / r.height
         return self.px_size[0] / self.px_size[1] if self.px_size else None
 
     @property
@@ -93,6 +123,36 @@ class ObjectLayer:
         self._next += 1
         self.items.append(o)
         return o
+
+    def add_text(self, page_xref, pos, text, size, color=(0, 0, 0)):
+        """텍스트 추가. pos: 첫 줄 왼쪽 위 (회전 후 페이지 좌표)"""
+        w, h = text_size(text, size)
+        x, y = pos
+        o = PlacedObject(self._next, page_xref, (x, y, x + w, y + h), kind="text", color=tuple(color),
+                         text=text, size=float(size))
+        self._next += 1
+        self.items.append(o)
+        return o
+
+    def set_text(self, oid, text=None, size=None):
+        """텍스트 내용·글자 크기 변경 (왼쪽 위 고정)"""
+        o = self.get(oid)
+        if text is not None:
+            o.text = text
+        if size is not None:
+            o.size = min(FONT_MAX, max(FONT_MIN, float(size)))
+        w, h = text_size(o.text, o.size)
+        o.rect = (o.rect[0], o.rect[1], o.rect[0] + w, o.rect[1] + h)
+
+    def fit_text(self, oid, rect):
+        """모서리로 크기조절한 사각형 → 글자 크기로 환산. 움직이지 않은 쪽 모서리는 그대로"""
+        o = self.get(oid)
+        old, new = o.frect(), fitz.Rect(rect)
+        self.set_text(oid, size=round(o.size * new.height / old.height, 1))
+        w, h = o.frect().width, o.frect().height
+        x0 = new.x1 - w if abs(new.x1 - old.x1) < abs(new.x0 - old.x0) else new.x0
+        y0 = new.y1 - h if abs(new.y1 - old.y1) < abs(new.y0 - old.y0) else new.y0
+        o.rect = (x0, y0, x0 + w, y0 + h)
 
     def get(self, oid):
         return next((o for o in self.items if o.id == oid), None)
@@ -177,6 +237,8 @@ class ObjectLayer:
                 continue
             if o.is_image:
                 draw_image(page, o.frect(), o.data)
+            elif o.kind == "text":
+                draw_text(page, o)
             else:
                 add_annotation(page, o)
         self.items = keep
@@ -259,6 +321,18 @@ def draw_image(page, display_rect, data):
     """화면(회전 후) 좌표 사각형에 이미지를 바로 선 방향으로 그린다"""
     unrot = fitz.Rect(display_rect) * page.derotation_matrix
     page.insert_image(unrot, stream=data, rotate=page.rotation, keep_proportion=False, overlay=True)
+
+
+def draw_text(page, o):
+    """화면(회전 후) 좌표 위치에 바로 선 글자로 써 넣는다 (진짜 텍스트 → 검색·복사·글자 수정 가능)"""
+    ff = korean_font()
+    kw = dict(fontname=font_key(page, "kfont"), fontfile=ff) if ff else dict(fontname="helv")
+    asc, lh = text_metrics()
+    r = o.frect()
+    for i, ln in enumerate(text_lines(o.text)):
+        if ln.strip():
+            pt = fitz.Point(r.x0, r.y0 + (asc + i * lh) * o.size) * page.derotation_matrix
+            page.insert_text(pt, ln, fontsize=o.size, color=o.color, rotate=page.rotation, **kw)
 
 
 def flattened_copy(doc, layer):

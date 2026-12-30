@@ -9,7 +9,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from .utils import fitz, FONT_CANDIDATES
+from .utils import fitz, font_key, FONT_CANDIDATES
 
 LINE, BLOCK = "line", "block"
 
@@ -260,6 +260,8 @@ def write_lines(page, unit, new_text, font_kw):
     if font_kw.pop("_fake_bold", False):
         font_kw.update(render_mode=2, border_width=max(0.02, unit.size * 0.0035))
     buf = font_kw.pop("fontbuffer", None)
+    if buf is not None or "fontfile" in font_kw:
+        font_kw["fontname"] = font_key(page, font_kw["fontname"])
     if buf is not None:     # 원본 내장 글꼴: 페이지에 등록 후 이름으로 사용
         page.insert_font(fontname=font_kw["fontname"], fontbuffer=buf)
     lines = new_text.split("\n")

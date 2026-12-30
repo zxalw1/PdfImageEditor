@@ -20,6 +20,7 @@ ICONS = {
             '<rect x="8" y="13" width="8" height="7" rx="1"/>',
     "save-as": f'<path d="{PAGE}"/><path d="M12 11v6M9 14.5l3 3 3-3"/>',
     "undo": '<path d="M9 6L5 10l4 4"/><path d="M5 10h9.5a4.5 4.5 0 0 1 0 9H11"/>',
+    "restart": '<path d="M19.5 12a7.5 7.5 0 1 1-2.4-5.5L19.5 9"/><path d="M19.5 4.5V9H15"/><path d="M12 8.5V12l2.5 1.5"/>',
     "redo": '<path d="M15 6l4 4-4 4"/><path d="M19 10H9.5a4.5 4.5 0 0 0 0 9H13"/>',
     # 페이지
     "rotate-left": '<path d="M4.5 13A7.5 7.5 0 1 0 7 6.6"/><path d="M4 3.5V8h4.5"/>',

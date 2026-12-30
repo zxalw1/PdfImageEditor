@@ -57,6 +57,16 @@ def korean_font():
     return None
 
 
+def font_key(page, base):
+    """페이지에 글꼴을 넣을 때 쓸 이름. 저장했던 파일을 다시 열면 같은 이름의 글꼴이 '쓴 글자만 남은' 서브셋이라,
+    그 이름을 다시 쓰면 새 글자가 안 보인다 → 서브셋이 차지한 이름은 피한다"""
+    taken = {f[4] for f in page.get_fonts() if "+" in f[3]}
+    name = base
+    while name in taken:
+        name += "x"
+    return name
+
+
 def parse_ranges(text, n):
     """'1-3,5,7-' -> [[0,1,2],[4],[6..n-1]]"""
     groups = []

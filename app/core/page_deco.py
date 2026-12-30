@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from PIL import Image
 
-from .utils import fitz, korean_font, parse_ranges
+from .utils import fitz, font_key, korean_font, parse_ranges
 
 POSITIONS = ["아래 가운데", "아래 오른쪽", "아래 왼쪽", "위 가운데", "위 오른쪽", "위 왼쪽"]
 NUM_FORMATS = {"1": "{n}", "1 / 10": "{n} / {total}", "- 1 -": "- {n} -", "1페이지": "{n}페이지",
@@ -77,9 +77,9 @@ def text_width(text, size, fontfile=None):
     return fitz.get_text_length(text, "helv", size)
 
 
-def _font_kw(fontfile=None):
+def _font_kw(page, fontfile=None):
     ff = fontfile or _font()
-    return dict(fontname="kdeco", fontfile=ff) if ff else dict(fontname="helv")
+    return dict(fontname=font_key(page, "kdeco"), fontfile=ff) if ff else dict(fontname="helv")
 
 
 def place_text(page, text, vpos, hpos, size, color, margin, opacity=1.0):
@@ -92,7 +92,7 @@ def place_text(page, text, vpos, hpos, size, color, margin, opacity=1.0):
     y = margin + size if vpos == "top" else r.height - margin
     pt = fitz.Point(x, y) * page.derotation_matrix
     page.insert_text(pt, text, fontsize=size, color=color, rotate=page.rotation, fill_opacity=opacity,
-                     **_font_kw())
+                     **_font_kw(page))
 
 
 def _pos(position):
@@ -115,7 +115,7 @@ def text_watermark(page, o: WatermarkOpts):
     start = fitz.Point(c.x - w / 2, c.y + o.size * 0.35)
     page.insert_text(start * page.derotation_matrix, o.text, fontsize=o.size, color=o.color,
                      rotate=page.rotation, morph=(c * page.derotation_matrix, fitz.Matrix(o.angle)),
-                     fill_opacity=o.opacity, overlay=not o.behind, **_font_kw())
+                     fill_opacity=o.opacity, overlay=not o.behind, **_font_kw(page))
 
 
 def _faded_png(data, opacity):

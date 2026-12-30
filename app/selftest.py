@@ -106,7 +106,9 @@ def run(out_path):
         L = ov.ObjectLayer()
         L.add_shape(p.xref, "highlight", (60, 80), (300, 110))
         L.add_shape(p.xref, "note", (400, 80), text="메모")
+        L.add_text(p.xref, (72, 400), T("추가한 글자", "added"), 14)
         L.flatten(d)
+        assert T("추가한 글자", "added") in p.get_text()
         pd.decorate(d, pd.DecoOptions(numbers=pd.NumberOpts(True), wm=pd.WatermarkOpts(True, text=T("대외비", "CONFIDENTIAL"))))
         res = cp.compress(d, 96, 60)
         assert len(list(d[0].annots())) == 2 and T("대외비", "CONFIDENTIAL") in d[0].get_text() and res.after < res.before

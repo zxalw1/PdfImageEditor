@@ -3,7 +3,7 @@
 import io
 import os
 
-from .utils import fitz, A4, LETTER, unique_path, task_or_null
+from .utils import fitz, font_key, A4, LETTER, unique_path, task_or_null
 from .image_ops import open_image, flatten_white
 
 REDACT_KEEP_IMAGES = getattr(fitz, 'PDF_REDACT_IMAGE_NONE', 0)
@@ -155,7 +155,7 @@ def view_to_pdf_point(page, x, y, zoom, dy=0.0):
 def insert_text(page, point, text, size, color, font=None):
     kw = dict(fontsize=size, color=color, rotate=page.rotation)
     if font:
-        kw.update(fontname="kfont", fontfile=font)
+        kw.update(fontname=font_key(page, "kfont"), fontfile=font)
     else:
         kw.update(fontname="helv")
     page.insert_text(point, text, **kw)
@@ -191,7 +191,7 @@ def replace_text(doc, rows, old, new, font=None):
                 try:
                     kw = dict(fontsize=fs, color=(0, 0, 0))
                     if font:
-                        kw.update(fontname="kfont", fontfile=font)
+                        kw.update(fontname=font_key(page, "kfont"), fontfile=font)
                     page.insert_text(pt, new, **kw)
                 except Exception:
                     pass

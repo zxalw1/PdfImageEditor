@@ -43,6 +43,8 @@ class PdfTab(QWidget):
         self.path = None
         self.modified = False
         self.undo_stack = []
+        self._original = None           # 열었을 때의 PDF (초기화용, 저장해도 유지)
+        self._size_run = None           # 글자 크기를 연속으로 바꾸는 중인 텍스트 id (실행취소 1번으로 묶음)
         self.zoom = 1.0
         self.color = (0, 0, 0)
         self.font = korean_font()
@@ -84,6 +86,21 @@ class PdfTab(QWidget):
         self.a_save = self._act("save", "저장", self.save, "Ctrl+S")
         tb.addSeparator()
         self.a_undo = self._act("undo", "실행취소", self.undo, "Ctrl+Z")
+        self.a_reset = self._act("restart", "처음 상태로 되돌리기", self.reset_doc, toolbar=False,
+                                 tip="파일을 열었을 때 상태로 (저장한 뒤에도 가능)")
+        self.a_close = self._act("close", "문서 닫고 새로 시작", self.close_doc, "Ctrl+W", toolbar=False)
+        rm = QMenu(self)
+        rm.addAction(self.a_reset)
+        rm.addAction(self.a_close)
+        self.btn_reset = QToolButton()
+        self.btn_reset.setText("초기화")
+        self.btn_reset.setToolTip("처음 상태로 되돌리기 · 문서 닫고 새로 시작")
+        bind_icon(self.btn_reset, "restart", 'text', 20)
+        self.btn_reset.setIconSize(QSize(20, 20))
+        self.btn_reset.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        self.btn_reset.setPopupMode(QToolButton.InstantPopup)
+        self.btn_reset.setMenu(rm)
+        tb.addWidget(self.btn_reset)
         tb.addSeparator()
         # 페이지
         self.a_rl = self._act("rotate-left", "왼쪽", lambda: self.rotate(-90), "Ctrl+L", tip="왼쪽으로 회전")
@@ -94,7 +111,7 @@ class PdfTab(QWidget):
         tb.addSeparator()
         # 편집
         self.a_text = self._act("text-add", "텍스트", lambda c: self.set_mode('text' if c else None),
-                                checkable=True, tip="텍스트 추가 (페이지를 클릭)")
+                                checkable=True, tip="텍스트 추가 (페이지를 클릭 · 넣은 뒤 끌어서 이동)")
         # 글자 수정 (기존 텍스트 직접 수정) + 단위 선택 메뉴
         self.a_edit = QAction("글자 수정", self)
         bind_icon(self.a_edit, "text-edit", 'text', 20)
@@ -174,7 +191,9 @@ class PdfTab(QWidget):
         self.sp_font.setRange(4, 200)
         self.sp_font.setValue(12)
         self.sp_font.setSuffix(" pt")
-        self.sp_font.setToolTip("글자 크기")
+        self.sp_font.setToolTip("글자 크기 (텍스트를 선택하면 그 글자 크기가 바뀝니다)")
+        self.sp_font.setKeyboardTracking(False)
+        self.sp_font.valueChanged.connect(self.on_font_size)
         self.sp_font.setFixedWidth(70)
         fh.addWidget(self.sp_font)
         self.btn_color = QToolButton()
@@ -317,8 +336,8 @@ class PdfTab(QWidget):
         self.edit_actions = [self.a_save, self.a_saveas, self.a_rl, self.a_rr, self.a_del, self.a_blank,
                              self.a_up, self.a_dn, self.a_ext, self.a_split, self.a_text, self.a_white,
                              self.a_repl, self.a_zin, self.a_zout, self.a_edit, self.a_deco, self.a_pick,
-                             self.a_compress, self.a_cont]
-        self.edit_widgets = [self.font_box, self.view_box, self.btn_edit, self.btn_insert, self.btn_annot]
+                             self.a_compress, self.a_cont, self.a_close]
+        self.edit_widgets = [self.font_box, self.view_box, self.btn_edit, self.btn_insert, self.btn_annot, self.btn_reset]
 
     def _paint_color_btn(self):
         """물방울(테마 글자색) + 아래 막대(선택한 글자 색). 검정도 다크모드에서 보이도록 막대에 테두리"""
@@ -371,7 +390,7 @@ class PdfTab(QWidget):
         s = (f"{name}{' *' if self.modified else ''}    ·    페이지 {cur} / {self.doc.page_count}"
              f"    ·    배율 {round(self.zoom * 100)}%")
         if len(self.layer):
-            s += f"    ·    삽입·주석 {len(self.layer)}개 (저장 시 PDF에 반영)"
+            s += f"    ·    삽입·주석 {len(self.layer)}개" + (" (저장 시 PDF에 반영)" if self.modified else "")
         return s
 
     def _update_state(self):
@@ -382,12 +401,14 @@ class PdfTab(QWidget):
             w.setEnabled(has)
         self.btn_more.setEnabled(has)
         self.a_undo.setEnabled(bool(self.undo_stack))
+        self.a_reset.setEnabled(has and self._original is not None)
         self.body.setCurrentIndex(1 if has else 0)
         if self.win.stack.currentWidget() in (None, self):
             self.win.set_doc_info(self.status_text())
 
     def snapshot(self):
         """실행취소 지점: PDF + 삽입 객체 레이어"""
+        self._size_run = None
         self.undo_stack.append((self.doc.tobytes(), self.layer.copy()))
         if len(self.undo_stack) > UNDO_LIMIT:
             self.undo_stack.pop(0)
@@ -404,6 +425,8 @@ class PdfTab(QWidget):
             return
         cur = self.pages.currentRow()
         self._restore(self.undo_stack.pop())
+        self._size_run = None
+        self.modified = True                 # 저장한 뒤 되돌린 것도 저장할 변경
         if self.layer.get(self.sel_obj) is None:
             self.sel_obj = None
         self.refresh([min(max(cur, 0), self.doc.page_count - 1)])
@@ -445,12 +468,49 @@ class PdfTab(QWidget):
             QMessageBox.warning(self, APP_NAME, f"열기 실패\n{ex}")
             return
         self.path = path
+        self._start_doc(self.doc.tobytes())
+        self.refresh([0])
+
+    def _start_doc(self, original):
+        """새 문서로 시작할 때 편집 상태를 모두 비움"""
+        self._original = original
         self.modified = False
         self.undo_stack.clear()
+        self._size_run = None
         self.layer = ov.ObjectLayer()
         self.sel_obj = None
         self._obj_pix.clear()
+
+    def reset_doc(self):
+        """파일을 열었을 때 상태로. 저장한 뒤에도 가능하고, Ctrl+Z 로 취소할 수 있다"""
+        self.finish_edit(commit=False)
+        if self.doc is None or self._original is None:
+            return
+        mb = QMessageBox(QMessageBox.Question, APP_NAME,
+                         "파일을 처음 열었을 때 상태로 되돌릴까요?\n지금까지 편집한 내용이 모두 사라집니다.",
+                         QMessageBox.Yes | QMessageBox.Cancel, self)
+        mb.button(QMessageBox.Yes).setText("되돌리기")
+        mb.button(QMessageBox.Cancel).setText("취소")
+        mb.setDefaultButton(QMessageBox.Yes)
+        mb.exec()
+        if mb.standardButton(mb.clickedButton()) != QMessageBox.Yes:
+            return
+        self.set_mode(None)
+        self.snapshot()
+        self.doc = pdf_ops.doc_from_bytes(self._original)
+        self.layer = ov.ObjectLayer()
+        self.sel_obj = None
         self.refresh([0])
+        self.win.toast("처음 상태로 되돌렸습니다 · 저장해야 파일에 반영됩니다 (Ctrl+Z로 취소)", ms=8000)
+
+    def close_doc(self):
+        """문서를 닫고 첫 화면으로"""
+        if self.doc is None or not self.confirm_discard():
+            return
+        self.set_mode(None)
+        self.doc = self.path = None
+        self._start_doc(None)
+        self.refresh()
 
     def merge_files(self, files=None):
         if not files:
@@ -461,8 +521,7 @@ class PdfTab(QWidget):
         if self.doc is None:
             self.doc = pdf_ops.new_doc()
             self.path = None
-            self.layer = ov.ObjectLayer()
-            self.sel_obj = None
+            self._start_doc(None)
         else:
             self.snapshot()
         start = self.doc.page_count
@@ -498,19 +557,13 @@ class PdfTab(QWidget):
         return False
 
     def _write(self, path):
-        merged = len(self.layer)
-        if merged:                      # 삽입 객체를 PDF 에 합침 (실행취소로 되돌릴 수 있게 지점 저장)
-            self.snapshot()
-            self.layer.flatten(self.doc)
-            self.sel_obj = None
+        merged = len(self.layer)        # 삽입 객체는 사본에만 합쳐서 저장 → 저장한 뒤에도 계속 옮기고 고칠 수 있음
         try:
-            size = pdf_ops.write_doc(self.doc, path)
+            size = pdf_ops.write_doc(self._output_doc(), path)
         except Exception as ex:
             QMessageBox.warning(self, APP_NAME, f"저장 실패\n{ex}")
             return False
         self.modified = False
-        if merged:
-            self.refresh(self.sel_rows())
         self._update_state()
         self.win.toast(f"저장 완료 · {os.path.basename(path)} ({human(size)})"
                        + (f" · 삽입·주석 {merged}개 반영" if merged else ""))
@@ -523,22 +576,7 @@ class PdfTab(QWidget):
         self.pages.clear()
         if self.doc is not None:
             for i, page in enumerate(self.doc):
-                pix = page.get_pixmap(matrix=fitz.Matrix(0.2, 0.2), alpha=False)
-                pm = QPixmap.fromImage(pix_to_qimage(pix))
-                objs = self.layer.on_page(page.xref)
-                if objs:                # 썸네일에도 삽입 객체 표시
-                    p = QPainter(pm)
-                    p.setRenderHint(QPainter.SmoothPixmapTransform)
-                    for o in objs:
-                        it = self._obj_item(o, 0.2)
-                        if o.is_image:
-                            p.drawPixmap(it['rect'], it['pix'], QRectF(it['pix'].rect()))
-                        else:
-                            if o.kind == "note":
-                                it['rect'] = QRectF(it['rect'].x(), it['rect'].y(), 5, 5)
-                            paint_shape(p, it, it['rect'], 0.2)
-                    p.end()
-                it = QListWidgetItem(plain_icon(framed(pm)), f"{i + 1}")
+                it = QListWidgetItem(self._thumb(page), f"{i + 1}")
                 it.setData(Qt.UserRole, i)
                 self.pages.addItem(it)
                 if i % 20 == 0:
@@ -550,6 +588,34 @@ class PdfTab(QWidget):
             for r in sel:
                 self.pages.item(r).setSelected(True)
         self.render_preview()
+        self._update_state()
+
+    def _thumb(self, page):
+        pix = page.get_pixmap(matrix=fitz.Matrix(0.2, 0.2), alpha=False)
+        pm = QPixmap.fromImage(pix_to_qimage(pix))
+        objs = self.layer.on_page(page.xref)
+        if objs:                # 썸네일에도 삽입 객체 표시
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            for o in objs:
+                it = self._obj_item(o, 0.2)
+                if o.is_image:
+                    p.drawPixmap(it['rect'], it['pix'], QRectF(it['pix'].rect()))
+                else:
+                    if o.kind == "note":
+                        it['rect'] = QRectF(it['rect'].x(), it['rect'].y(), 5, 5)
+                    paint_shape(p, it, it['rect'], 0.2)
+            p.end()
+        return plain_icon(framed(pm))
+
+    def refresh_objects(self):
+        """현재 페이지의 삽입 객체만 바뀐 경우: 그 페이지 썸네일과 객체만 다시 그림 (쪽수가 많아도 빠름)"""
+        page = self.current_page()
+        if page is None:
+            return
+        self.pages.currentItem().setIcon(self._thumb(page))
+        self._load_objects()
+        self._load_edit_items()
         self._update_state()
 
     def current_page(self):
@@ -791,6 +857,7 @@ class PdfTab(QWidget):
         if self.layer.get(self.sel_obj) is None or self.layer.get(self.sel_obj).page_xref != page.xref:
             self.sel_obj = None
         self._load_objects_for(self.view, with_sel=True)
+        self._sync_text_tools()
 
     def _load_objects_for(self, v, with_sel=False):
         if self.doc is None or v.index >= self.doc.page_count:
@@ -863,6 +930,8 @@ class PdfTab(QWidget):
         o = self.layer.get(oid)
         if o is not None and o.kind == "note":
             self.edit_note(oid)
+        elif o is not None and o.kind == "text":
+            self.edit_text(oid)
 
     def edit_note(self, oid):
         o = self.layer.get(oid)
@@ -872,12 +941,52 @@ class PdfTab(QWidget):
             self.layer.get(oid).text = text
             self.refresh([self.pages.currentRow()])
 
+    # ── 추가한 텍스트 (저장 전후로 옮기고 고칠 수 있는 객체) ──
+    def _sel_text(self):
+        o = self.layer.get(self.sel_obj)
+        return o if o is not None and o.kind == "text" else None
+
+    def _sync_text_tools(self):
+        """선택한 텍스트의 크기·색을 툴바에 표시"""
+        o = self._sel_text()
+        if o is None:
+            return
+        self.sp_font.blockSignals(True)
+        self.sp_font.setValue(round(o.size))
+        self.sp_font.blockSignals(False)
+        if self.color != o.color:
+            self.color = o.color
+            self._paint_color_btn()
+
+    def on_font_size(self, size):
+        o = self._sel_text()
+        if o is None or round(o.size) == size:
+            return
+        if self._size_run != o.id:
+            self.snapshot()
+            self._size_run = o.id
+        self.modified = True
+        self.layer.set_text(o.id, size=size)
+        self.refresh_objects()
+
+    def edit_text(self, oid):
+        o = self.layer.get(oid)
+        text, ok = QInputDialog.getMultiLineText(self, "텍스트 수정", "내용:", o.text)
+        if not ok or text == o.text:
+            return
+        if not text.strip():
+            self.delete_object(oid)
+            return
+        self.snapshot()
+        self.layer.set_text(oid, text=text)
+        self.refresh_objects()
+
     def set_object_color(self, oid, col):
         if self.layer.get(oid) is None:
             return
         self.snapshot()
         self.layer.get(oid).color = col
-        self.refresh([self.pages.currentRow()])
+        self.refresh_objects()
 
     def _build_insert_menu(self):
         m = self.ins_menu
@@ -973,6 +1082,8 @@ class PdfTab(QWidget):
 
     def on_object_selected(self, oid):
         self.sel_obj = oid
+        self._size_run = None
+        self._sync_text_tools()
 
     def on_object_changed(self, oid, qr):
         page = self.current_page()
@@ -981,18 +1092,24 @@ class PdfTab(QWidget):
             return
         z = self.zoom
         self.snapshot()
-        o.rect = (qr.left() / z, qr.top() / z, qr.right() / z, qr.bottom() / z)
+        rect = (qr.left() / z, qr.top() / z, qr.right() / z, qr.bottom() / z)
+        if o.kind == "text" and abs(qr.height() / z - o.frect().height) > 0.01:
+            self.layer.fit_text(oid, rect)                # 모서리 끌기 = 글자 크기
+        else:
+            o.rect = rect
         if o.kind == "note":                             # 메모는 크기 고정
             o.rect = (o.rect[0], o.rect[1], o.rect[0] + ov.NOTE_SIZE, o.rect[1] + ov.NOTE_SIZE)
         self.layer.move(oid, 0, 0, bounds=page.rect)      # 페이지 밖으로 나가지 않게
         self.sel_obj = oid
-        self.refresh([self.pages.currentRow()])
+        self.refresh_objects()
 
     def on_object_menu(self, oid, gpos):
         o = self.layer.get(oid)
         m = QMenu(self)
         if o.kind == "note":
             m.addAction("메모 내용 수정…", lambda: self.edit_note(oid))
+        if o.kind == "text":
+            m.addAction("내용 수정…", lambda: self.edit_text(oid))
         if not o.is_image:
             cm = m.addMenu("색 바꾸기")
             for name, col in ANNOT_COLORS:
@@ -1037,8 +1154,11 @@ class PdfTab(QWidget):
             self.view.set_edit_items([])
             return
         units = text_edit.text_units(page, self.edit_level)
-        self.view.set_edit_items([(self._view_rect(page, u.bbox), u) for u in units])
-        if not units:
+        items = [(self._view_rect(page, u.bbox), u) for u in units]
+        added = [o for o in self.layer.on_page(page.xref) if o.kind == "text"]     # 추가한 텍스트도 클릭해서 수정
+        items += [(self._obj_item(o, self.zoom)['rect'], o) for o in added]
+        self.view.set_edit_items(items)
+        if not items:
             self.win.toast("텍스트가 없는 페이지입니다 (스캔 이미지는 글자 수정 불가)", error=True)
 
     def set_edit_level(self, level):
@@ -1061,6 +1181,10 @@ class PdfTab(QWidget):
                                     "텍스트가 없는 페이지입니다.\n스캔한 이미지 PDF는 글자를 수정할 수 없습니다.")
 
     def start_edit(self, unit):
+        if isinstance(unit, ov.PlacedObject):
+            self.finish_edit(commit=True)
+            self.edit_text(unit.id)
+            return
         if self._editor is not None:
             same = unit is self._edit_unit
             self.finish_edit(commit=True)
@@ -1342,21 +1466,29 @@ class PdfTab(QWidget):
         if c.isValid():
             self.color = (c.redF(), c.greenF(), c.blueF())
             self._paint_color_btn()
+            if self._sel_text() is not None:
+                self.set_object_color(self.sel_obj, self.color)
 
     def on_text_click(self, qp):
         page = self.current_page()
         if page is None:
             return
+        pos = (qp.x() / self.zoom, qp.y() / self.zoom)
+        hit = self.layer.hit(page.xref, *pos)
+        if hit is not None and hit.kind == "text":        # 이미 넣은 텍스트를 클릭 → 새로 넣지 않고 선택
+            self.set_mode(None)
+            self.sel_obj = hit.id
+            self._load_objects()
+            return
         text, ok = QInputDialog.getMultiLineText(self, "텍스트 추가", "입력할 내용:")
         if not ok or not text.strip():
             return
-        size = self.sp_font.value()
         self.snapshot()
-        try:
-            pdf_ops.insert_text(page, self.to_pdf_point(page, qp, size), text, size, self.color, self.font)
-        except Exception as ex:
-            QMessageBox.warning(self, APP_NAME, f"텍스트 추가 실패\n{ex}")
-        self.refresh([self.pages.currentRow()])
+        o = self.layer.add_text(page.xref, pos, text.rstrip("\n"), self.sp_font.value(), self.color)
+        self.set_mode(None)                               # 바로 끌어서 옮길 수 있게
+        self.sel_obj = o.id
+        self.refresh_objects()
+        self.win.toast("텍스트 넣음 · 끌어서 이동, 모서리로 크기조절, 두 번 클릭 수정, Delete 삭제", ms=8000)
 
     def on_white_drag(self, qr):
         page = self.current_page()
@@ -1376,6 +1508,13 @@ class PdfTab(QWidget):
         rows = range(self.doc.page_count) if dlg.cb_all.isChecked() else [self.pages.currentRow()]
         self.snapshot()
         cnt = pdf_ops.replace_text(self.doc, rows, old, new, self.font)
+        xrefs = {self.doc[r].xref for r in rows}
+        for o in [o for o in self.layer.items if o.kind == "text" and o.page_xref in xrefs and old in o.text]:
+            cnt += o.text.count(old)
+            if o.text.replace(old, new).strip():
+                self.layer.set_text(o.id, text=o.text.replace(old, new))
+            else:
+                self.layer.remove(o.id)
         if cnt == 0:
             self.undo_stack.pop()
             QMessageBox.information(self, APP_NAME, "찾는 내용이 없습니다.")

@@ -1,7 +1,7 @@
 ﻿; PDF·이미지 통합 편집기 설치 스크립트 (Inno Setup 6)
 #define MyAppName "PDF·이미지 통합 편집기"
 #define MyAppExeName "PdfImageEditor.exe"
-#define MyAppVersion "1.10.2"
+#define MyAppVersion "1.11.0"
 
 [Setup]
 AppId={{D075CAF7-F477-469F-B683-E493FA2A8A0D}
